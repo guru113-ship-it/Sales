@@ -1,0 +1,12 @@
+.venv/
+.env
+node_modules/
+dist/
+__pycache__/
+.pytest_cache/
+*.log
+test-results/
+playwright-report/
+data/
+.local/
+.ruff_cache/
