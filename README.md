@@ -28,6 +28,8 @@ For account creation alone, run `docker compose exec app python -m app.cli owner
 2. Compare actual units with the rolling expectation. Select **Inspect** on Whole milk to check each day's units, expected value, signed gap, source identifiers and recorded price. The price rose from $3.49 to $4.19. The calendar includes a summer food fair. Neither observation establishes a cause.
 3. Inspect Greek yogurt to see missing price handling. Expand **Other** to see all 12 products, then sign out. On mobile, use the arrow in the Evidence column.
 
+Select **Flagged weeks** to jump to an anomaly. The date selector and chart share the same week, which stays selected on refresh. When no weeks are flagged, the dashboard opens the latest complete week. The info button next to **Weekly sales trend** explains the selected model, threshold and held-out accuracy. Use the chart range menu to change the window. Use **View all** for searchable results with 25 products per page.
+
 ### If Docker builds cannot reach package registries
 
 The following fallback builds the same runtime from a host-built frontend and Linux wheels. It targets Linux x86-64 containers, Python 3.11 and a host with registry access. Use Node 22.13+ or Node 24. The first two commands use npm's lockfile. Keep `.local/wheels` and `dist` out of version control.
@@ -59,6 +61,23 @@ Sales day columns must start at d_1 and be continuous. The calendar must map eac
 
 An import validates files and replaces the selected dataset and its old run in one transaction. A failure rolls back that replacement. Re-importing a scope requires training again. Training replaces only its prior run, atomically. The database retains the latest run per dataset. The demo and M5 use the same persistence, forecasting and reporting code. Source IDs, calendar day codes and week IDs are preserved.
 
+### Nixtla archive used in this workspace
+
+The local `data/` directory contains the three CSVs from [Nixtla's public M5 distribution](https://nixtla.github.io/datasetsforecast/m5.html). The archive, CSVs and trained database are excluded from Git. This distribution omits the combined sales ID and calendar day code. Use `--nixtla` only for this layout. It identifies rows by the original item and store, displays those as `item@store`, and numbers consecutive calendar dates starting at January 29, 2011 as d_1. Blank and NA values are treated as missing. Only the 1,941 training sales days are read, excluding the competition test labels.
+
+To reproduce on a fresh installation, run these commands from the project root with Python 3.11, curl and Compose. Skip the download and extraction if the files are already present. Use an empty data directory to avoid overwriting an existing input.
+
+```sh
+curl -fL https://raw.githubusercontent.com/Nixtla/m5-forecasts/main/datasets/m5.zip -o m5.zip
+python -c "from zipfile import ZipFile; z=ZipFile('m5.zip'); [z.extract(n, 'data') for n in ('sales_train_evaluation.csv','calendar.csv','sell_prices.csv')]"
+docker compose exec app python -m app.cli import-m5 /data --nixtla --store CA_1 --category FOODS
+docker compose exec app python -m app.cli train --dataset m5-CA_1-FOODS
+docker compose exec app python -m app.cli evaluate --dataset m5-CA_1-FOODS
+docker compose exec app python -m app.cli benchmark --dataset m5-CA_1-FOODS --samples 100
+```
+
+On Windows use `curl.exe` for the first command. The current workspace already has both the demo and M5 results. Switch between them from the dataset control.
+
 ## Forecast protocol and evaluation
 
 ```sh
@@ -76,6 +95,8 @@ docker compose exec app python -m app.cli benchmark --dataset demo --samples 100
 - The benchmark signs in, finds the largest absolute gap, warms up with five GETs and times sequential authenticated HTTP requests to `/api/breakdown` using a reused connection. It reports median and nearest-rank p95 in milliseconds. Login and discovery are outside the timing. Running inside the app container measures loopback HTTP and the separate Compose database, without external network latency.
 
 ### Reviewed cases
+
+On a flagged week, open **Review week**, choose the decision and save. Each analyst can edit or clear their own decisions. Open **Flagged weeks → Export reviews** and save the CSV as `data/reviews.csv` to measure precision. Decisions persist in PostgreSQL across retraining. Export them before replacing a dataset through re-import or demo setup, which clears that dataset's reviews. The browser includes the run timestamp on evidence, contribution and review requests to prevent mixing versions after retraining.
 
 Provide `data/reviews.csv` with columns `dataset,week,anomaly`. Supply one row per reviewed dataset and numeric week ID, with 1 for an analyst-confirmed anomaly and 0 otherwise. Use the ID shown in product evidence. Do not treat the seeded drop as a human review.
 
@@ -127,9 +148,22 @@ The verified Compose run used PostgreSQL 16 and Python 3.11.18 on x86-64 Linux u
 | Seasonal lag 7 | 14.88 | 17.51% |
 | Selected gradient boosting model | 11.15 | 13.12% |
 
-Four weeks were flagged, including the seeded June 7–13 drop. No analyst labels were supplied, so review coverage was 0 of 4 and precision was unavailable. The authenticated breakdown for week 12075 measured 13.12 ms median and 17.90 ms p95 over 100 requests inside the app container.
+Four weeks were flagged, including the seeded June 7–13 drop. No analyst labels were supplied, so review coverage was 0 of 4 and precision was unavailable. The authenticated breakdown for week 12075 measured 5.38 ms median and 7.08 ms p95 over 100 requests inside the app container.
 
-The production build, TypeScript, ESLint, Ruff, clean Alembic migrations, 13 pytest tests and two Playwright runs (desktop and mobile Chrome) passed. The container used the offline build path because the default Docker build could not download dependencies. CSV fixtures covered the M5 import path. No original M5 files were available for a full-scale run.
+## Measured M5 run
+
+The CA_1 / FOODS scope from the Nixtla archive contains 1,437 products and 2,789,217 daily observations. Training ended April 18, 2014 and validation ended May 8, 2015. Both forecasts were measured on the same 546,060 product-days from May 9, 2015 through May 22, 2016. These are rolling forecasts on a chronological holdout inside the training CSV, so the results are independent of the official competition scoring protocol.
+
+| Forecast | Held-out MAE (units) | WAPE |
+| --- | ---: | ---: |
+| Seasonal lag 7 | 1.621 | 79.90% |
+| Selected gradient boosting model | 1.283 | 63.26% |
+
+The largest complete-week absolute gap was 1,616.39 units, below the 1,691.64-unit threshold. No weeks were flagged and precision and review coverage were unavailable. The last week has only two days. Incomplete totals remain accessible in the selector and evidence, and are omitted from the connected chart lines. The same authenticated benchmark for week 11530 measured 47.31 ms median and 57.73 ms p95 over 100 requests in the Compose Linux environment described above.
+
+The container used the offline build path because the default Docker build could not download dependencies. The M5 browser checks require the full CA_1 / FOODS run. Browser review tests simulate the save response to avoid creating analyst decisions in the live database. PostgreSQL tests verify saving, changing, clearing and separating reviews by account.
+
+The completed local run passed all 16 pytest tests and eight Playwright flows in Chrome at desktop and mobile widths, along with TypeScript, ESLint, Ruff, the production build and migrations through revision 003. An independent check summed 1,107,639 units directly from the source CSV across all 55 evaluation weeks. Every week matched the dashboard actuals, the expected values matched the stored forecasts, and contributions including Other reconciled to within 0.000001 units.
 
 ## Operating limits
 

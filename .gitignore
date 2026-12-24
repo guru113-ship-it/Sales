@@ -8,5 +8,6 @@ __pycache__/
 test-results/
 playwright-report/
 data/
+m5.zip
 .local/
 .ruff_cache/

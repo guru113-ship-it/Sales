@@ -11,10 +11,11 @@ import {
 } from "lucide-react";
 import "@fontsource-variable/inter";
 import "./style.css";
+import "./tools.css";
 import Store from "./Store";
 
 import mark from "./mark.svg";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 
 const Dashboard = lazy(() => import("./Dashboard"));
 function Brand() {
@@ -44,7 +45,7 @@ function Login({
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email")).trim();
     const password = String(form.get("password"));
-    if (!/^\S+@[^@\s]+\.\S+$/.test(email))
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
       return setError("Enter a valid email address.");
     if (!password) return setError("Enter your password.");
     setError("");
@@ -130,22 +131,57 @@ function App() {
   function enter(u: User | null) {
     setUser(u);
     setError("");
-    history.replaceState(null, "", u ? "/" : "/login");
+    history.replaceState(null, "", u ? "/" + location.search : "/login");
   }
   useEffect(() => {
-    api<User>("session")
+    const controller = new AbortController();
+    api<User>("session", undefined, controller.signal)
       .then(enter)
       .catch((e) => {
-        if (e.message === "Please sign in again.") enter(null);
+        if (controller.signal.aborted) return;
+        if (e instanceof ApiError && e.status === 401) enter(null);
         else setError("Could not restore your session.");
       });
     function expire() {
-      setExpired(true);
+      setExpired(location.pathname !== "/login");
       enter(null);
     }
     window.addEventListener("expired", expire);
-    return () => window.removeEventListener("expired", expire);
+    return () => {
+      controller.abort();
+      window.removeEventListener("expired", expire);
+    };
   }, []);
+  useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    async function verify() {
+      if (document.hidden) return;
+      try {
+        const current = await api<User>(
+          "session",
+          undefined,
+          controller.signal,
+        );
+        if (!controller.signal.aborted && current.email !== user!.email)
+          location.reload();
+      } catch (e) {
+        if (
+          !controller.signal.aborted &&
+          e instanceof ApiError &&
+          e.status === 401
+        )
+          window.dispatchEvent(new Event("expired"));
+      }
+    }
+    const timer = window.setInterval(verify, 60000);
+    document.addEventListener("visibilitychange", verify);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", verify);
+    };
+  }, [user]);
   async function logout() {
     try {
       await api("logout", {});

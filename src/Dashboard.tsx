@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { Method, ReviewTools, useDialog } from "./AnalysisTools";
 import {
   Area,
   CartesianGrid,
@@ -36,6 +37,8 @@ import {
   Package,
   ShoppingBasket,
   Layers,
+  Search,
+  Minus,
 } from "lucide-react";
 import {
   useData,
@@ -57,7 +60,11 @@ function State({ error, retry }: { error?: string; retry: () => void }) {
       {error ? (
         <>
           {error}
-          <button onClick={retry}>Retry</button>
+          {error.startsWith("Analysis changed") ? (
+            <button onClick={() => location.reload()}>Refresh</button>
+          ) : (
+            <button onClick={retry}>Retry</button>
+          )}
         </>
       ) : (
         "Loading sales data…"
@@ -68,7 +75,10 @@ function State({ error, retry }: { error?: string; retry: () => void }) {
 
 export default function Dashboard() {
   const { data, error, retry } = useData<Dataset[]>("datasets");
-  const [id, setId] = useState("");
+  const [id, setId] = useState(
+    () => new URLSearchParams(location.search).get("dataset") || "",
+  );
+  const [decisions, save] = useState<Record<string, Dataset["reviews"]>>({});
   if (!data) return <State error={error} retry={retry} />;
   const ds = data.find((d) => d.id === id) ?? data[0];
   if (!ds)
@@ -88,11 +98,22 @@ export default function Dashboard() {
               <select
                 aria-label="Dataset"
                 value={ds.id}
-                onChange={(e) => setId(e.target.value)}
+                onChange={(e) => {
+                  history.replaceState(
+                    null,
+                    "",
+                    "/?" + new URLSearchParams({ dataset: e.target.value }),
+                  );
+                  setId(e.target.value);
+                }}
               >
                 {data.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.synthetic ? "Synthetic demo" : d.id}
+                    {d.synthetic
+                      ? "Synthetic demo"
+                      : data.length === 2 && data[0].synthetic
+                        ? "M5 evaluation"
+                        : d.id}
                   </option>
                 ))}
               </select>
@@ -115,14 +136,19 @@ export default function Dashboard() {
         </div>
       </div>
       {ds.weeks.length ? (
-        <Analysis key={ds.id} ds={ds} />
+        <Analysis
+          key={ds.id}
+          ds={ds}
+          reviews={decisions[ds.id] ?? ds.reviews}
+          update={(values) => save({ ...decisions, [ds.id]: values })}
+        />
       ) : (
         <div className="card state">
           {ds.status === "insufficient_history"
             ? "Insufficient history. Import at least 15 weeks of sales."
-              : ds.status === "insufficient_coverage"
-                ? "Insufficient coverage. Check for missing sales in training and validation weeks."
-                : "No forecasts available. Train this dataset to see results."}
+            : ds.status === "insufficient_coverage"
+              ? "Insufficient coverage. Check for missing sales in training and validation weeks."
+              : "No forecasts available. Train this dataset to see results."}
         </div>
       )}
     </main>
@@ -136,27 +162,49 @@ const labels = {
   normal: "Within range",
   incomplete: "Incomplete week",
 };
-function Analysis({ ds }: { ds: Dataset }) {
+function Analysis({
+  ds,
+  reviews,
+  update,
+}: {
+  ds: Dataset;
+  reviews: Dataset["reviews"];
+  update: (values: Dataset["reviews"]) => void;
+}) {
   const weeks = ds.weeks;
-  const [index, select] = useState(() =>
-    weeks.reduce(
+  const [index, select] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    const saved = weeks.findIndex((w) => String(w.week) === params.get("week"));
+    if (params.get("dataset") === ds.id && saved >= 0) return saved;
+    return weeks.reduce(
       (best, w, i) =>
         flagged(w) &&
         (!flagged(weeks[best]) || Math.abs(w.gap!) > Math.abs(weeks[best].gap!))
           ? i
           : best,
-      weeks.length - 1,
-    ),
-  );
+      weeks.reduce(
+        (best, w, i) => (w.status === "incomplete" ? best : i),
+        weeks.length - 1,
+      ),
+    );
+  });
   const week = weeks[index];
   const [product, inspect] = useState<Product>();
   function choose(i: number) {
+    if (!weeks[i]) return;
+    history.replaceState(
+      null,
+      "",
+      "/?" +
+        new URLSearchParams({ dataset: ds.id, week: String(weeks[i].week) }),
+    );
     select(i);
     inspect(undefined);
   }
   const query = new URLSearchParams({
     key: ds.id,
     week: String(week.week),
+    run: ds.trained_at,
   }).toString();
   return (
     <>
@@ -202,6 +250,13 @@ function Analysis({ ds }: { ds: Dataset }) {
           {flagged(week) ? <Flag size={14} /> : <Info size={14} />}
           {labels[week.status]}
         </span>
+        <ReviewTools
+          ds={ds}
+          week={week}
+          choose={choose}
+          reviews={reviews}
+          update={update}
+        />
       </div>
       {week.status === "incomplete" && (
         <p className="notice">
@@ -228,9 +283,17 @@ function Analysis({ ds }: { ds: Dataset }) {
             <strong>{number(week.expected)}</strong>
           </section>
         </div>
-        <div className={(week.gap ?? 0) < 0 ? "negative" : "positive"}>
+        <div
+          className={!week.gap ? "" : week.gap < 0 ? "negative" : "positive"}
+        >
           <i className="tile">
-            {(week.gap ?? 0) < 0 ? <TrendingDown /> : <TrendingUp />}
+            {!week.gap ? (
+              <Minus />
+            ) : week.gap < 0 ? (
+              <TrendingDown />
+            ) : (
+              <TrendingUp />
+            )}
           </i>
           <section>
             <h3>Unit gap</h3>
@@ -239,7 +302,7 @@ function Analysis({ ds }: { ds: Dataset }) {
           </section>
         </div>
       </div>
-      <Trend weeks={weeks} selected={week} choose={choose} />
+      <Trend ds={ds} selected={week} choose={choose} />
       <Contributors key={query} query={query} inspect={inspect} />
       {product && (
         <Panel
@@ -255,20 +318,30 @@ function Analysis({ ds }: { ds: Dataset }) {
 }
 
 function Trend({
-  weeks,
+  ds,
   selected,
   choose,
 }: {
-  weeks: Week[];
+  ds: Dataset;
   selected: Week;
   choose: (i: number) => void;
 }) {
-  const windowSize = 16;
+  const weeks = ds.weeks;
+  const [windowSize, setSize] = useState(16);
   const begin = Math.max(
     0,
-    Math.min(weeks.length - windowSize, weeks.indexOf(selected) - 10),
+    Math.min(
+      weeks.length - windowSize,
+      weeks.indexOf(selected) - Math.floor(windowSize * 0.65),
+    ),
   );
-  const visible = weeks.slice(begin, begin + windowSize);
+  // Incomplete totals are available in the summary, but would distort the scale
+  // and imply a sales drop if plotted next to full weeks.
+  const visible = weeks
+    .slice(begin, begin + windowSize)
+    .map((w) =>
+      w.status === "incomplete" ? { ...w, actual: null, expected: null } : w,
+    );
   const ceiling = Math.max(
     ...visible.flatMap((w) => [w.actual || 0, w.expected || 0]),
   );
@@ -276,17 +349,49 @@ function Trend({
     ...visible.flatMap((w) => [w.actual ?? Infinity, w.expected ?? Infinity]),
   );
   const pad = Math.max((ceiling - floor) * 0.18, ceiling * 0.04, 1);
+  const low = Number.isFinite(floor) ? Math.max(0, floor - pad) : 0;
+  const stepSize = (ceiling + pad - low) / 4;
+  const factor = 10 ** Math.floor(Math.log10(stepSize));
+  const step = Math.max(1, Math.ceil(stepSize / factor) * factor);
+  const lower = Math.floor(low / step) * step;
+  const ticks = Array.from(
+    { length: Math.ceil((ceiling + pad - lower) / step) + 1 },
+    (_, i) => lower + i * step,
+  );
   return (
     <section className="card trend">
       <div className="sectionHead">
         <div>
-          <h2>Weekly sales trend</h2>
+          <h2>
+            Weekly sales trend <Method ds={ds} />
+          </h2>
           <p>Units sold vs. rolling one-day-ahead expectations</p>
         </div>
-        <div className="legend">
-          <span>Actual</span>
-          <span>Expected</span>
-          <span>Flagged week</span>
+        <div className="trendControls">
+          <div className="legend">
+            <span>Actual</span>
+            <span>Expected</span>
+            <span>Flagged week</span>
+            {visible.some((w) => w.status === "incomplete") && (
+              <span>Incomplete</span>
+            )}
+          </div>
+          {weeks.length > 8 && (
+            <div className="select interval">
+              <select
+                aria-label="Chart range"
+                value={windowSize}
+                onChange={(e) => setSize(Number(e.target.value))}
+              >
+                <option value={8}>8 weeks</option>
+                <option value={16}>{Math.min(16, weeks.length)} weeks</option>
+                {weeks.length > 16 && (
+                  <option value={weeks.length}>All {weeks.length} weeks</option>
+                )}
+              </select>
+              <ChevronDown size={15} />
+            </div>
+          )}
         </div>
       </div>
       <div className="chart">
@@ -325,12 +430,8 @@ function Trend({
               tickLine={false}
               width={55}
               tickMargin={9}
-              domain={[
-                Number.isFinite(floor)
-                  ? Math.max(0, Math.floor(floor - pad))
-                  : 0,
-                Math.ceil(ceiling + pad),
-              ]}
+              ticks={ticks}
+              domain={[lower, ticks[ticks.length - 1]]}
               tickFormatter={(v) => number(v)}
               allowDecimals={false}
             />
@@ -347,11 +448,31 @@ function Trend({
                     <div>
                       Expected <strong>{number(w.expected, 1)}</strong>
                     </div>
+                    <div>
+                      Gap <strong>{signed(w.gap, 1)}</strong>
+                    </div>
                     {w.status !== "normal" && <em>{labels[w.status]}</em>}
                   </div>
                 ) : null;
               }}
             />
+            {visible
+              .filter((w) => w.status === "incomplete")
+              .map((w) => (
+                <ReferenceLine
+                  key={w.week}
+                  x={w.start}
+                  stroke="#b3bed2"
+                  strokeDasharray="2 4"
+                  strokeWidth={2}
+                  label={{
+                    value: "○",
+                    position: "insideTop",
+                    fill: "#315ff5",
+                    fontSize: 18,
+                  }}
+                />
+              ))}
             <ReferenceLine
               x={selected.start}
               stroke="#758dd1"
@@ -396,6 +517,7 @@ function Trend({
                     aria-label={
                       "Select " + range(payload) + (flag ? " flagged" : "")
                     }
+                    aria-pressed={active}
                     tabIndex={0}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -411,14 +533,14 @@ function Trend({
                     <circle
                       cx={cx}
                       cy={cy}
-                      r={12}
+                      r={Math.min(12, 360 / visible.length)}
                       fill={fill}
                       opacity={active ? 0.23 : 0}
                     />
                     <circle
                       cx={cx}
                       cy={cy}
-                      r={flag || active ? 6 : 3.6}
+                      r={flag || active ? 6 : visible.length > 20 ? 2 : 3.6}
                       fill={fill}
                       stroke="white"
                       strokeWidth={2}
@@ -450,10 +572,27 @@ function Contributors({
   inspect: (p: Product) => void;
 }) {
   const [all, toggle] = useState(false);
+  const [filter, search] = useState("");
+  const [page, move] = useState(0);
+  function expand(value: boolean) {
+    toggle(value);
+    search("");
+    move(0);
+  }
   const { data, error, retry } = useData<Breakdown>(
     "breakdown?" + query + (all ? "&limit=10000" : ""),
   );
   const max = Math.max(...(data?.rows.map((p) => Math.abs(p.gap)) || []), 1);
+  const needle = filter.trim().toLowerCase();
+  const results =
+    data?.rows.filter(
+      (r) =>
+        !needle ||
+        [r.item, r.title].some((s) => s?.toLowerCase().includes(needle)),
+    ) ?? [];
+  const size = 25;
+  const start = page * size;
+  const rows = results.slice(start, start + size);
   return (
     <section className="card contributors">
       <div className="sectionHead">
@@ -462,15 +601,64 @@ function Contributors({
           <p>Ranked by absolute unit gap</p>
         </div>
         {data && data.count > 6 && (
-          <button className="link" onClick={() => toggle(!all)}>
+          <button className="link" onClick={() => expand(!all)}>
             {all ? "Show top 6" : "View all " + data.count}
           </button>
         )}
       </div>
+      {all && (
+        <div className="find">
+          <div className="input">
+            <Search />
+            <input
+              aria-label="Find a product"
+              placeholder="Find a product or item ID"
+              value={filter}
+              type="search"
+              onChange={(e) => {
+                search(e.target.value);
+                move(0);
+              }}
+            />
+          </div>
+          {data && (
+            <div className="pages">
+              <span>
+                {results.length ? start + 1 : 0}–
+                {Math.min(start + size, results.length)} of{" "}
+                {number(results.length)}
+              </span>
+              {results.length > size && (
+                <>
+                  <button
+                    aria-label="Previous products"
+                    disabled={!page}
+                    onClick={() => move(page - 1)}
+                  >
+                    <ChevronLeft />
+                  </button>
+                  <button
+                    aria-label="Next products"
+                    disabled={start + size >= results.length}
+                    onClick={() => move(page + 1)}
+                  >
+                    <ChevronRight />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       {!data ? (
         <State error={error} retry={retry} />
       ) : !data.rows.length ? (
         <div className="state">No matched product-days this week.</div>
+      ) : !rows.length ? (
+        <div className="state">
+          No matching products.
+          <button onClick={() => search("")}>Clear search</button>
+        </div>
       ) : (
         <table>
           <thead>
@@ -481,7 +669,7 @@ function Contributors({
             </tr>
           </thead>
           <tbody>
-            {data.rows.map((p, i) => {
+            {rows.map((p, i) => {
               const Icon = p.item ? icons[p.title] || Package : Layers;
               return (
                 <tr key={p.item ?? "other"}>
@@ -518,7 +706,7 @@ function Contributors({
                         <ArrowRight size={16} />
                       </button>
                     ) : (
-                      <button className="link" onClick={() => toggle(true)}>
+                      <button className="link" onClick={() => expand(true)}>
                         Expand
                       </button>
                     )}
@@ -545,12 +733,7 @@ function Panel({
   close: () => void;
   ds: Dataset;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const el = ref.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
+  const ref = useDialog();
   const { data, error, retry } = useData<Evidence>(
     "evidence?" + query + "&item=" + encodeURIComponent(product.item!),
   );
@@ -653,7 +836,11 @@ function Panel({
             <div className="source">
               <span>Dataset</span>
               {ds.id}
-              <span>Sales ID</span>
+              <span>
+                {row.source_id === product.item + "@" + ds.store
+                  ? "Item @ store"
+                  : "Sales ID"}
+              </span>
               {row.source_id}
               <span>Item ID</span>
               {product.item}

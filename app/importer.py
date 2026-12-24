@@ -57,11 +57,13 @@ def check_days(days):
         raise ValueError("Calendar reuses a week identifier")
 
 
-def load_m5(folder, store="CA_1", category="FOODS"):
+def load_m5(folder, store="CA_1", category="FOODS", *, nixtla=False):
     products, units, ids, sources = [], [], set(), set()
     columns = None
     rows = read_csv(
-        folder, "sales_train_evaluation.csv", "id item_id store_id cat_id d_1"
+        folder,
+        "sales_train_evaluation.csv",
+        ("" if nixtla else "id ") + "item_id store_id cat_id d_1",
     )
     for row in rows:
         if row["store_id"] != store or row["cat_id"] != category:
@@ -73,13 +75,18 @@ def load_m5(folder, store="CA_1", category="FOODS"):
             if not set(columns).issubset(row):
                 raise ValueError("Sales day columns must run consecutively from d_1")
         item = row["item_id"]
-        if not item or not row["id"] or item in ids or row["id"] in sources:
+        # Nixtla omits the combined sales ID. Preserve both original keys.
+        source = row.get("id", f"{item}@{store}")
+        if not item or not source or item in ids or source in sources:
             raise ValueError(f"Missing or duplicate identifier for {item}")
         ids.add(item)
-        sources.add(row["id"])
-        products.append((item, row["id"], item))
+        sources.add(source)
+        products.append((item, source, item))
         try:
-            values = np.array([row[d] or np.nan for d in columns], dtype=float)
+            values = np.array(
+                [np.nan if row[d] in ("", "NA") else row[d] for d in columns],
+                dtype=float,
+            )
         except ValueError as exc:
             raise ValueError(f"Non-numeric sales for {item}") from exc
         known = values[~np.isnan(values)]
@@ -96,13 +103,26 @@ def load_m5(folder, store="CA_1", category="FOODS"):
             f"No sales for store {store} and category {category}. Check --store and --category."
         )
     calendar = {}
-    for r in read_csv(
-        folder, "calendar.csv", "date d wm_yr_wk event_name_1 event_name_2"
+    for index, r in enumerate(
+        read_csv(
+            folder,
+            "calendar.csv",
+            ("" if nixtla else "d ") + "date wm_yr_wk event_name_1 event_name_2",
+        ),
+        1,
     ):
+        if nixtla:
+            r.setdefault("d", f"d_{index}")
+            if index == 1 and r["date"] != "2011-01-29":
+                raise ValueError("The Nixtla calendar must start on 2011-01-29 (d_1)")
         if r["d"] in calendar:
             raise ValueError(f"Duplicate calendar day {r['d']}")
         events = list(
-            dict.fromkeys(r[f"event_name_{n}"] for n in (1, 2) if r[f"event_name_{n}"])
+            dict.fromkeys(
+                r[f"event_name_{n}"]
+                for n in (1, 2)
+                if r[f"event_name_{n}"] not in ("", "NA")
+            )
         )
         try:
             calendar[r["d"]] = (
@@ -131,7 +151,9 @@ def load_m5(folder, store="CA_1", category="FOODS"):
             continue
         try:
             week = int(r["wm_yr_wk"])
-            price = float(r["sell_price"]) if r["sell_price"] else None
+            price = (
+                float(r["sell_price"]) if r["sell_price"] not in ("", "NA") else None
+            )
         except ValueError as exc:
             raise ValueError(
                 f"Invalid week or price for {item} in sell_prices.csv"

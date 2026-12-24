@@ -120,6 +120,11 @@ def main():
     imp.add_argument("folder")
     imp.add_argument("--store", default="CA_1")
     imp.add_argument("--category", default="FOODS")
+    imp.add_argument(
+        "--nixtla",
+        action="store_true",
+        help="Use the Nixtla archive's composite product keys and ordered calendar",
+    )
     for cmd in ("train", "evaluate", "benchmark"):
         p = sub.add_parser(cmd)
         p.add_argument("--dataset", default="demo")
@@ -140,7 +145,7 @@ def main():
                 train("demo")
                 print("Synthetic demo ready.")
         elif args.cmd == "import-m5":
-            data = load_m5(args.folder, args.store, args.category)
+            data = load_m5(args.folder, args.store, args.category, nixtla=args.nixtla)
             persist(data)
             print(
                 f"Imported {data.key}. Run python -m app.cli train --dataset {data.key}"
